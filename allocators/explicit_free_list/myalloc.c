@@ -13,6 +13,25 @@ static size_t g_heap_size = 0;
 static BlockHeader* free_list = NULL;
 
 /*
+Remove given block from free list
+*/
+void remove_from_free_list(BlockHeader* block) {
+    BlockHeader* prev = block->prev;
+    BlockHeader* next = block->next;
+    // first element in linked list
+    if (prev == NULL) {
+        free_list = next;
+    } else {
+        prev->next = next;
+    }
+    if (next != NULL) next->prev = prev;
+
+    // then set block pointers to null
+    block->next = NULL;
+    block->prev = NULL;
+}
+
+/*
 Sets up the heap as a simple array of heap size
 */
 void myalloc_init(void* heap, size_t heap_size) {
@@ -42,10 +61,9 @@ void* mymalloc(size_t size) {
     BlockHeader* best_fit_block = NULL;
     size_t best_size = (size_t)-1;
     BlockHeader* curr = free_list;
-    size_t chosen_available_space = 0;
 
     // round up to multiple of 8
-    size_t need = (size + sizeof(BlockHeader) + 7) & ~(size_t)0x7;
+    size_t need = (size + sizeof(BlockHeader) + 7) & ~(size_t)BOTTOM_THREE_BITS;
 
     // walk through free list; invariant is that all these are free
     while (curr != NULL) {
@@ -61,7 +79,6 @@ void* mymalloc(size_t size) {
 
         if (available_space >= need && (available_space < best_size || best_fit_block == NULL)) {
             best_size = available_space;
-            chosen_available_space = available_space;
             best_fit_block = curr;
         }
         curr = curr->next;
@@ -72,20 +89,8 @@ void* mymalloc(size_t size) {
         return NULL;
     }
     // remove block from free list
-    // first destitch linked list
-    BlockHeader* prev = best_fit_block->prev;
-    BlockHeader* next = best_fit_block->next;
-    // first element in linked list
-    if (prev == NULL) {
-        free_list = next;
-    } else {
-        prev->next = next;
-    }
-    if (next != NULL) next->prev = prev;
-
-    // then set block pointers to null
-    best_fit_block->next = NULL;
-    best_fit_block->prev = NULL;
+    remove_from_free_list(best_fit_block);
+    best_fit_block->status = need & ~(size_t)BOTTOM_THREE_BITS;
 
     // SPLIT THE BLOCK
     size_t remainder = best_size - need;
@@ -104,7 +109,7 @@ void* mymalloc(size_t size) {
         free_list = new_block;
     } else {
         // give whole block
-        best_fit_block->status = (best_size & ~(size_t)0x7); // ensure flags cleared
+        best_fit_block->status = (best_size & ~(size_t)BOTTOM_THREE_BITS); // ensure flags cleared
     }
 
     // pointer arithmetic on BlockHeader* scales by sizeof(BlockHeader) already
@@ -112,6 +117,8 @@ void* mymalloc(size_t size) {
 }
 
 void myfree(void* p) {
+    if (!p) return;
+
     // go back to block header
     BlockHeader* block = (BlockHeader*)((uint8_t*)p - sizeof(BlockHeader));
     size_t s = block->status;
@@ -129,7 +136,19 @@ void myfree(void* p) {
     if (free_list) free_list->prev = block;
     free_list = block;
 
-    // !TODO coalesce left and right blocks
+    // check if blocks to right are free ((uint8_t*)best_fit_block + sizeof(BlockHeader));
+    size_t block_size = block->status & ~(size_t)BOTTOM_THREE_BITS;
+    BlockHeader* next_block = (BlockHeader*)((uint8_t*)block + block_size);
+    while ((uint8_t*)next_block < (g_heap_start + g_heap_size) && next_block->status & 1u) {
+        size_t next_size = next_block->status & ~(size_t)BOTTOM_THREE_BITS;
+        remove_from_free_list(next_block);
+
+        // merge sizes, keep free bit set
+        block_size += next_size;
+        block->status = block_size | 1ull;
+
+        next_block = (BlockHeader*)((uint8_t*)block + block_size);
+    }
 }
 
 void* myrealloc(void* p, size_t size) {
